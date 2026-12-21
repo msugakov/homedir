@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+docker build -f "$script_dir/runclaude.Dockerfile" -t runclaude-container "$script_dir"
+
+command="${1:-claude}"
+if [[ "$#" -gt 0 ]]; then
+	shift
+fi
+
+host_dir="$HOME/runclaude"
+
+if [[ ! -f "$host_dir/claude.json" ]]; then
+	echo '{}' > "$host_dir/claude.json"
+fi
+if [[ ! -f "$host_dir/settings.json" ]]; then
+	echo '{}' > "$host_dir/settings.json"
+fi
+
+remote_home=/root
+
+proj="$(basename "$PWD")"
+slug="$(pwd | sha256sum | head -c 7)"
+
+remote_proj="$remote_home/$proj--$slug"
+local_tmp="$host_dir/tmp/$proj--$slug"
+remote_tmp="$remote_home/tmp"
+
+cpus=$(( ("$(nproc)" + 2) / 3 ))
+ram_kb="$(grep MemTotal /proc/meminfo | awk '{print $2}')"
+ram=$(( ($ram_kb / 1024 / 1024 + 2) / 3 ))
+
+docker run --rm -it \
+	--cap-drop=ALL \
+	--security-opt=no-new-privileges:true \
+	--cpus "${cpus}" \
+	--memory "${ram}g" \
+	--env-file "$host_dir/secrets.env" \
+	--env CLAUDE_CODE_TMPDIR="$remote_tmp" \
+	--mount type=bind,src="$host_dir/claude",dst="$remote_home/.claude",bind-create-src \
+	--mount type=bind,src="$host_dir/settings.json",dst="$remote_home/.claude/settings.json" \
+	--mount type=bind,src="$host_dir/claude.json",dst="$remote_home/.claude.json" \
+	--mount type=bind,src="$local_tmp",dst="$remote_tmp",bind-create-src \
+	--mount type=bind,src="$PWD",dst="$remote_proj" \
+	--workdir "$remote_proj" \
+	runclaude-container "$command" "$@"
